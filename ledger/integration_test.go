@@ -1,0 +1,179 @@
+//go:build integration
+
+package ledger
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"ledger/internal/cache"
+	"ledger/internal/domain"
+	"os"
+	"strings"
+	"testing"
+)
+
+func setup(t *testing.T) (Service, context.Context) {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Fatal("set TEST_DATABASE_URL to a migrated database with a name ending in _test")
+	}
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var name string
+	if err := conn.QueryRowContext(t.Context(), "SELECT current_database()").Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(name, "_test") {
+		t.Fatal("integration tests only clear databases with names ending in _test")
+	}
+
+	if _, err := conn.ExecContext(t.Context(), "TRUNCATE expenses, budgets RESTART IDENTITY"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATABASE_URL", dsn)
+	svc, _, closeFn, err := New(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeFn)
+	return svc, testUser(t, conn)
+}
+
+func TestBudgetListCache(t *testing.T) {
+	svc, ctx := setup(t)
+	c, err := cache.Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+
+	for _, limit := range []float64{100, 150} {
+		budget := Budget{Category: "food", Limit: limit}
+		if err := svc.SetBudget(ctx, budget); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := c.GetBudgets(ctx); err != nil || found {
+			t.Fatalf("expected a cache miss after SetBudget: found=%v err=%v", found, err)
+		}
+		list, err := svc.ListBudgets(ctx)
+		if err != nil || len(list) != 1 || list[0] != budget {
+			t.Fatalf("unexpected budget list: %v, %v", list, err)
+		}
+		cached, found, err := c.GetBudgets(ctx)
+		if err != nil || !found || len(cached) != 1 || cached[0] != budget {
+			t.Fatalf("unexpected cached budgets: %v, found=%v err=%v", cached, found, err)
+		}
+	}
+}
+
+func TestAddTransaction(t *testing.T) {
+	t.Run("ok", func(t *testing.T) {
+		svc, ctx := setup(t)
+
+		if err := svc.SetBudget(ctx, Budget{Limit: 200, Category: "Food"}); err != nil {
+			t.Fatalf("cannot set budget: %v", err)
+		}
+
+		tx := Transaction{Amount: 150, Category: "Food", Date: "2026-11-02"}
+		if _, err := svc.AddTransaction(ctx, tx); err != nil {
+			t.Fatalf("unexpected error when adding transaction within budget: %v", err)
+		}
+	})
+
+	t.Run("exceeded", func(t *testing.T) {
+		svc, ctx := setup(t)
+
+		if err := svc.SetBudget(ctx, Budget{Limit: 100, Category: "Food"}); err != nil {
+			t.Fatalf("cannot set budget: %v", err)
+		}
+
+		before, err := svc.ListTransactions(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx := Transaction{Amount: 150, Category: "Food", Date: "2026-11-02"}
+		_, err = svc.AddTransaction(ctx, tx)
+
+		if !errors.Is(err, ErrBudgetExceeded) {
+			t.Errorf("want error %v, got %v", ErrBudgetExceeded, err)
+		}
+		after, err := svc.ListTransactions(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(after) != len(before) {
+			t.Errorf("want %d transactions after rejection, got %d", len(before), len(after))
+		}
+	})
+}
+
+func TestBulkBudget(t *testing.T) {
+	svc, ctx := setup(t)
+	if err := svc.SetBudget(ctx, Budget{Category: "food", Limit: 50}); err != nil {
+		t.Fatal(err)
+	}
+	txs := make([]Transaction, 8)
+	for i := range txs {
+		txs[i] = Transaction{Category: "food", Amount: 25, Date: "2026-11-25"}
+	}
+	summary, err := svc.ImportTransactions(ctx, txs, 4)
+	if err != nil || summary.Accepted != 2 || summary.Rejected != 6 || len(summary.Errors) != 6 {
+		t.Fatalf("unexpected summary: %+v, %v", summary, err)
+	}
+	seen := make(map[int]bool)
+	for _, failure := range summary.Errors {
+		if failure.Index < 0 || failure.Index >= len(txs) || seen[failure.Index] || failure.Error != ErrBudgetExceeded.Error() {
+			t.Fatalf("unexpected error entry: %+v", failure)
+		}
+		seen[failure.Index] = true
+	}
+	saved, err := svc.ListTransactions(ctx)
+	if err != nil || len(saved) != 2 {
+		t.Fatalf("expected two saved transactions, got %v, %v", saved, err)
+	}
+}
+
+func testUser(t *testing.T, conn *sql.DB) context.Context {
+	t.Helper()
+	var id int64
+	if err := conn.QueryRowContext(t.Context(), "INSERT INTO users(username,password_hash) VALUES ($1,'unused') RETURNING id", rand.Text()).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return domain.WithUser(t.Context(), id)
+}
+
+func TestReportForEachUser(t *testing.T) {
+	svc, alice := setup(t)
+	conn, err := sql.Open("pgx", os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	bob := testUser(t, conn)
+	for _, tc := range []struct {
+		ctx    context.Context
+		amount float64
+	}{{alice, 25}, {bob, 5}} {
+		if err := svc.SetBudget(tc.ctx, Budget{Category: "food", Limit: 100}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.AddTransaction(tc.ctx, Transaction{Category: "food", Amount: tc.amount, Date: "2026-12-10"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		ctx  context.Context
+		want float64
+	}{{alice, 25}, {bob, 5}, {alice, 25}} {
+		report, err := svc.GetReportSummary(tc.ctx, "2026-12-01", "2026-12-31")
+		if err != nil || report.Total != tc.want || report.Totals["food"] != tc.want || report.BudgetPercent["food"] != tc.want {
+			t.Fatalf("want own expenses %v, got %+v, %v", tc.want, report, err)
+		}
+	}
+}

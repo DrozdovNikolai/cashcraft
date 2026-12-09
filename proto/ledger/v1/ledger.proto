@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package ledger.v1;
+option go_package = "ledger/ledger/v1;ledgerv1";
+
+import "google/protobuf/empty.proto";
+
+message Transaction {
+  int64 id = 1;
+  double amount = 2;
+  string category = 3;
+  string description = 4;
+  string date = 5;
+}
+
+message Budget {
+  string category = 1;
+  double limit = 2;
+  string period = 3;
+}
+
+message CreateTransactionRequest { Transaction transaction = 1; }
+message CreateBudgetRequest { Budget budget = 1; }
+message ListTransactionsResponse { repeated Transaction transactions = 1; }
+message ListBudgetsResponse { repeated Budget budgets = 1; }
+
+message ReportSummaryRequest {
+  string from = 1;
+  string to = 2;
+}
+message ReportSummaryResponse {
+  map<string, double> totals = 1;
+  double total = 2;
+  map<string, double> budget_percent = 3;
+}
+
+message TransactionsCSV { bytes data = 1; }
+
+message ImportTransactionsRequest {
+  repeated Transaction transactions = 1;
+  int32 workers = 2;
+}
+message ImportError {
+  int64 index = 1;
+  string error = 2;
+}
+message ImportSummary {
+  int64 accepted = 1;
+  int64 rejected = 2;
+  repeated ImportError errors = 3;
+}
+
+service LedgerService {
+  rpc AddTransaction(CreateTransactionRequest) returns (Transaction);
+  rpc ListTransactions(google.protobuf.Empty) returns (ListTransactionsResponse);
+  rpc SetBudget(CreateBudgetRequest) returns (Budget);
+  rpc ListBudgets(google.protobuf.Empty) returns (ListBudgetsResponse);
+  rpc GetReportSummary(ReportSummaryRequest) returns (ReportSummaryResponse);
+  rpc ExportCSV(google.protobuf.Empty) returns (TransactionsCSV);
+  rpc ImportCSV(TransactionsCSV) returns (ImportSummary);
+  rpc ImportTransactions(ImportTransactionsRequest) returns (ImportSummary);
+}
