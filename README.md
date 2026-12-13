@@ -90,7 +90,7 @@ docker compose exec -T redis redis-cli TTL user:1:report:summary:2026-12-01:2026
 
 Use a separate workbook per person. The API scopes data by account; editors of the same workbook can read the displayed cells.
 
-1. Open a blank Google Sheet. Under **Extensions → Apps Script**, paste [Code.gs](sheets/Code.gs) into the bound project, save it and reload the spreadsheet.
+1. Import [CashCraft.xlsx](sheets/CashCraft.xlsx) into Google Sheets for a sample budget and transaction, or start with a blank spreadsheet. Under **Extensions → Apps Script**, paste [Code.gs](sheets/Code.gs) into the bound project, save it and reload the spreadsheet.
 2. Choose **CashCraft → Set up sheets**. This creates the Transactions, Budgets and Report tabs and their headers.
 3. Choose **CashCraft → Connect to Gateway**, enter the public HTTPS origin and paste the access token obtained from that Gateway. Approve the Google permissions when prompted. The script keeps the URL and token in your user properties. Repeat after token expiration.
 4. On **Budgets**, enter a category, limit and optional period on row 2. Select that row and choose **Save selected budget**. On **Transactions**, enter amount, category, description and date, then choose **Send selected transaction**. The saved ID appears in column E.
