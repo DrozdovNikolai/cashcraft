@@ -1,10 +1,16 @@
-# CashCraft — Personal Expense Analytics
+# CashCraft. Система аналитики личных трат
 
-CashCraft records personal expenses, enforces category budgets and reports spending over a date range. Google Sheets and other clients call the HTTP Gateway. Gateway calls Auth for registration and login, checks the JWT on each business request and calls Ledger over gRPC. Ledger owns the business rules, PostgreSQL repositories and Redis cache.
+В CashCraft можно записывать расходы, задавать лимиты по категориям и получать отчёты за выбранный период. С приложением можно работать через Google Таблицы или напрямую через HTTP API.
 
-## Start locally
+- **Gateway** принимает HTTP-запросы, проверяет JWT и вызывает сервисы по gRPC.
+- **Auth** регистрирует пользователей, проверяет пароли и выдаёт токены доступа.
+- **Ledger** проверяет лимиты, сохраняет расходы и бюджеты в PostgreSQL, формирует отчёты и обрабатывает CSV. Отчёты и списки бюджетов он кэширует в Redis.
 
-Install Docker Compose and GNU Make. On a fresh checkout, copy the example and generate a signing key once. Keep the same key across restarts.
+## Локальный запуск
+
+Для запуска нужны Docker с плагином Compose, GNU Make и OpenSSL. Выполняйте команды из корня проекта в Bash. Для примеров запросов понадобятся curl и Python 3.
+
+При первом запуске создайте файл `.env` и сгенерируйте ключ для подписи JWT. При следующих запусках достаточно команды `make compose-up`.
 
 ```sh
 cp .env.example .env
@@ -14,13 +20,24 @@ curl http://localhost:8080/ping
 curl http://localhost:8080/ready
 ```
 
-Compose starts PostgreSQL and Redis, applies Goose migrations, starts Ledger and Auth, and waits for Gateway. Use `make logs` to follow the services and `make compose-down` to stop them. PostgreSQL keeps its named volume. `make migrate-up` also applies migrations independently. `make migrate-down` rolls back one migration. Rolling back the accounts migration removes account data and requires category names to be unique across users again.
+Docker Compose запускает PostgreSQL и Redis. После того как PostgreSQL начнёт принимать подключения, Goose применит миграции. Затем запустятся Ledger, Auth и Gateway.
 
-When upgrading existing homework data, old transactions and budgets retain a NULL owner. Assign these rows to the correct account in PostgreSQL after registration if you need them in the API.
+При успешном запуске `/ping` вернёт `{"message":"pong"}`, а `/ready` вернёт `{"status":"ready"}`.
 
-## Register and log in
+| Команда | Действие |
+| --- | --- |
+| `make logs` | Показывает логи Gateway, Ledger, Auth и PostgreSQL |
+| `make compose-down` | Останавливает и удаляет контейнеры. Данные PostgreSQL сохраняются в томе Docker |
+| `make migrate-up` | Применяет миграции отдельно от запуска приложения |
+| `make migrate-down` | Откатывает последнюю миграцию |
 
-The examples use Bash, curl and Python 3. Replace the sample credentials when deploying. Registration returns 201. Login returns an expiring access token. A missing, invalid or expired token on any `/api/` route returns 401.
+При откате миграции с учётными записями удаляется таблица пользователей. Откат возможен, если названия категорий бюджетов уникальны среди всех пользователей.
+
+Если вы используете базу из предыдущих домашних заданий, у старых транзакций и бюджетов поле `user_id` останется пустым (`NULL`). Чтобы эти записи появились в API, после регистрации укажите для них ID владельца в PostgreSQL.
+
+## Регистрация и вход
+
+Выполняйте примеры по порядку в одном терминале. Команды сохраняют адрес сервера и заголовок авторизации в переменных Bash. Для публичного сервера замените адрес, логин и пароль из примера на свои.
 
 ```sh
 base=http://localhost:8080
@@ -31,7 +48,11 @@ token=$(curl -fsS "$base/auth/login" -H 'Content-Type: application/json' -d "$cr
 auth="Authorization: Bearer $token"
 ```
 
-## Expenses, budgets and reports
+При успешной регистрации сервер возвращает `201`. При входе Auth выдаёт JWT, который по умолчанию действует один час. Все запросы к `/api/*` требуют заголовка `Authorization: Bearer <токен>`. Если токен отсутствует, недействителен или просрочен, Gateway возвращает `401`.
+
+## Бюджеты, расходы и отчёты
+
+Установим месячный лимит 100 для категории `food`, запишем расход 25 и запросим отчёт за декабрь 2026 года.
 
 ```sh
 api="$base/api"
@@ -45,19 +66,38 @@ report="$api/reports/summary?from=2026-12-01&to=2026-12-31"
 curl -sS "$report" -H "$auth"
 ```
 
-With a fresh account the report is:
+Если это первый расход за декабрь, отчёт покажет, что на еду ушло 25 из 100, то есть 25% бюджета.
 
 ```json
 {"totals":{"food":25},"total":25,"budget_percent":{"food":25}}
 ```
 
-Dates are inclusive. The percentage is spending divided by the current category limit, multiplied by 100. For monthly or yearly budgets the denominator includes one full limit per calendar month or year touched by the range. An empty period sets one overall limit. Categories without a budget only appear in the spending totals. The budget check on each transaction uses the period containing the transaction date.
+В `totals` указаны расходы по категориям, в `total` хранится общая сумма за период. Для расчёта `budget_percent` Ledger делит расходы по категории на её лимит за период и умножает результат на 100. Категории без бюджета входят в сумму расходов, а процент для них не рассчитывается.
 
-Budget and transaction creation return 201. Invalid input returns 400. Exceeding the budget returns 409 and the expense is not saved. Request deadlines return 504. Unexpected internal errors return 500. Errors use `{"error":"..."}`.
+Обе даты входят в отчёт. Поле `Period` задаёт период действия лимита.
 
-## CSV and bulk import
+| `Period` | Как применяется лимит |
+| --- | --- |
+| `monthly` | Отдельно для каждого календарного месяца |
+| `yearly` | Отдельно для каждого календарного года |
+| Пустая строка или поле пропущено | Один лимит на всё время |
 
-CSV uses UTF-8, comma separators and this header. Downloading and importing use the same format. Each import creates new transactions.
+При добавлении расхода Ledger проверяет лимит за тот месяц или год, на который приходится дата транзакции. При расчёте отчёта он учитывает полный текущий лимит за каждый месяц или год, который входит в диапазон хотя бы частично.
+
+При успешной записи бюджета или транзакции API возвращает `201`. Ошибки приходят в формате `{"error":"..."}`.
+
+| Код HTTP | Причина |
+| --- | --- |
+| `400` | Некорректные данные или даты |
+| `409` | Расход превысил бы лимит. Ledger отклоняет транзакцию до записи в базу |
+| `500` | Внутренняя ошибка сервиса |
+| `504` | Истекло время ожидания или запрос отменён |
+
+## Экспорт и импорт CSV, пакетная загрузка JSON
+
+Для экспорта и импорта используется CSV в кодировке UTF-8. Поля разделяются запятыми. Первая строка содержит имена полей `amount,category,description,date`. Максимальный размер загружаемого файла составляет 2 МиБ. Повторный импорт создаёт новые транзакции.
+
+В примере первая команда сохраняет расходы в `expenses.csv`. Затем мы создаём и загружаем `sample.csv` с двумя строками. Последняя команда показывает пакетную загрузку через JSON.
 
 ```sh
 curl -fsS "$api/transactions/export.csv" -H "$auth" -o expenses.csv
@@ -71,59 +111,99 @@ curl -sS "$api/transactions/bulk?workers=2" -H "$auth" -H 'Content-Type: applica
   -d '[{"Category":"food","Amount":5,"Date":"2026-12-04"}]'
 ```
 
-CSV import processes rows in file order. A bad header or broken quoting returns 400 before any inserts. Individual invalid rows appear in the 200 response, for example `{"accepted":1,"rejected":1,"errors":[{"index":1,"error":"amount must be positive with at most two decimal places"}]}`. Indices start at zero after the header. The CSV limit is 2 MiB. JSON bulk uses the existing worker pool (1–32 workers, default 4) and returns the same summary.
+Ledger обрабатывает CSV по порядку. При ошибке в заголовке или незакрытых кавычках API возвращает `400` до начала записи. Если ошибка относится к отдельной транзакции, Ledger сохраняет допустимые строки и возвращает сводку с кодом `200`.
 
-## Verify the Redis cache
+В примере первая строка проходит проверку, а во второй указана нулевая сумма. Нумерация начинается с нуля после заголовка, поэтому у второй строки `index` равен 1.
 
-Call the same report twice within 30 seconds; Ledger logs a miss and then a hit for an uncached range. Budget lists have a 20-second TTL and a successful budget update deletes the cached list. Transactions, budgets, reports and cache keys are scoped to the signed-in user. A previously read report can take up to 30 seconds to reflect a write.
+```json
+{
+  "accepted": 1,
+  "rejected": 1,
+  "errors": [
+    {"index": 1, "error": "amount must be positive with at most two decimal places"}
+  ]
+}
+```
+
+Эндпоинт `POST /api/transactions/bulk` принимает JSON-массив и возвращает сводку в том же формате. Параметр `workers` задаёт число горутин для обработки транзакций. Допустимы значения от 1 до 32, по умолчанию 4.
+
+## Проверка кэша Redis
+
+У каждого пользователя свои ключи в Redis. Ledger хранит отчёт за выбранный период 30 секунд, а список бюджетов 20 секунд. После успешной записи бюджета Ledger сразу удаляет из кэша список бюджетов этого пользователя. Изменения в уже запрошенном отчёте могут отобразиться с задержкой до 30 секунд.
+
+Чтобы увидеть оба варианта в логах, дождитесь истечения 30 секунд с момента первого запроса отчёта или выберите новый диапазон дат. Затем выполните два запроса подряд. Команды для `redis-cli` рассчитаны на настройки из `.env.example`.
 
 ```sh
 curl -sS "$report" -H "$auth"
 curl -sS "$report" -H "$auth"
 docker compose logs ledger | grep 'cache'
 docker compose exec -T redis redis-cli --scan --pattern 'user:*:report:summary:*'
-# Replace 1 with the account ID shown in the scanned key (default Redis configuration).
+# Вместо 1 подставьте ID пользователя из ключа, который вернула предыдущая команда.
 docker compose exec -T redis redis-cli TTL user:1:report:summary:2026-12-01:2026-12-31
 ```
 
-## Google Sheets
+При первом запросе в логе появится `Report cache miss`. Ledger рассчитает отчёт по данным PostgreSQL и сохранит его в Redis. При повторном запросе в течение 30 секунд появится `Report cache hit`. Команда `TTL` покажет, сколько секунд осталось до удаления ключа.
 
-Use a separate workbook per person. The API scopes data by account; editors of the same workbook can read the displayed cells.
+## Google Таблицы
 
-1. Import [CashCraft.xlsx](sheets/CashCraft.xlsx) into Google Sheets for a sample budget and transaction, or start with a blank spreadsheet. Under **Extensions → Apps Script**, paste [Code.gs](sheets/Code.gs) into the bound project, save it and reload the spreadsheet.
-2. Choose **CashCraft → Set up sheets**. This creates the Transactions, Budgets and Report tabs and their headers.
-3. Choose **CashCraft → Connect to Gateway**, enter the public HTTPS origin and paste the access token obtained from that Gateway. Approve the Google permissions when prompted. The script keeps the URL and token in your user properties. Repeat after token expiration.
-4. On **Budgets**, enter a category, limit and optional period on row 2. Select that row and choose **Save selected budget**. On **Transactions**, enter amount, category, description and date, then choose **Send selected transaction**. The saved ID appears in column E.
-5. On **Report**, enter the start and end dates in A2 and B2. Choose **Refresh report** to fill spending, budget usage and the total starting at row 5.
+Google Apps Script выполняется на серверах Google, поэтому Gateway должен быть доступен по публичному HTTPS-адресу. Используйте отдельную таблицу для каждого пользователя. Все редакторы одной таблицы видят данные в её ячейках.
 
-The Apps Script runs on Google's servers, so its Gateway URL must be reachable over the internet. To publish on a host you control, point a DNS hostname to the host, allow inbound TCP 80/443, set `PUBLIC_HOST` in its `.env` and run:
+1. Импортируйте [шаблон CashCraft.xlsx](sheets/CashCraft.xlsx) с примером бюджета и расхода в Google Таблицы или создайте пустую таблицу. Если открыли Excel-файл на Google Диске, выберите **Файл → Сохранить как Google Таблицы**.
+2. Откройте **Расширения → Apps Script**, вставьте содержимое [Code.gs](sheets/Code.gs), сохраните проект и перезагрузите страницу таблицы.
+3. Выберите **CashCraft → Set up sheets**. Скрипт подготовит листы `Transactions`, `Budgets` и `Report` с заголовками. При первом запуске предоставьте запрошенные разрешения.
+4. Получите токен на публичном сервере по инструкции из раздела «Регистрация и вход». Выведите его командой `echo "$token"`.
+5. Выберите **CashCraft → Connect to Gateway**. Введите адрес вида `https://your-host.example` без пути `/api`, затем вставьте токен без префикса `Bearer`. Скрипт сохранит адрес и токен в свойствах пользователя. Когда срок действия токена истечёт, повторите шаги 4 и 5.
+
+### Проверка через меню CashCraft
+
+В шаблоне уже заполнены строки для проверки. В пустой таблице внесите данные из примера вручную.
+
+| Лист | Данные | Команда в меню CashCraft | Результат |
+| --- | --- | --- | --- |
+| `Budgets` | В строке 2 укажите категорию `food`, лимит `100` и период `monthly` | Выделите строку и нажмите **Save selected budget** | В D2 появится `Saved` |
+| `Transactions` | В строке 2 укажите сумму `25`, категорию `food`, описание `Lunch` и дату `2026-12-10` | Выделите строку и нажмите **Send selected transaction** | В E2 появится ID транзакции |
+| `Report` | В A2 укажите `2026-12-01`, в B2 укажите `2026-12-31` | Нажмите **Refresh report** | Начиная со строки 5 появятся расходы по категориям, процент использования бюджета и итог |
+
+### Публикация Gateway по HTTPS
+
+Направьте доменное имя на IP-адрес сервера, откройте входящие TCP-порты 80 и 443 и задайте в `.env` переменную `PUBLIC_HOST` с именем домена без `https://`. В команде проверки замените `your-host.example` на свой домен.
 
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build --wait
 curl "https://your-host.example/ready"
 ```
 
-The optional Caddy service obtains the TLS certificate and proxies requests to Gateway. Local Compose binds the HTTP port to loopback. Auth, Ledger, Redis and PostgreSQL use the internal network.
+Дополнительный сервис Caddy получает TLS-сертификат и перенаправляет запросы в Gateway. При локальном запуске HTTP-порт доступен на `127.0.0.1`. Сервисы подключаются к Auth, Ledger, Redis и PostgreSQL по внутренней сети Docker Compose.
 
-## Configuration and development
+## Переменные окружения
 
-| Environment variable | Purpose |
+| Переменная | Назначение |
 | --- | --- |
-| `JWT_SECRET`, `JWT_TTL` | Shared signing key (at least 32 bytes), token lifetime (default 1h) |
-| `HTTP_PORT`, `REQUEST_TIMEOUT` | Gateway port (8080) and request deadline (2s) |
-| `LEDGER_ADDR`, `GRPC_PORT` | Ledger address in Compose (ledger:50051) and listen port (50051) |
-| `AUTH_ADDR`, `AUTH_PORT` | Auth address in Compose (auth:50052) and listen port (50052) |
-| `DATABASE_URL` | PostgreSQL DSN for Ledger, Auth and Goose |
-| `DB_USER`, `DB_PASS`, `DB_NAME`, `POSTGRES_PORT` | Database initialization and host port (15434); keep credentials in sync with the DSN |
-| `REDIS_ADDR`, `REDIS_PORT`, `REDIS_DB`, `REDIS_PASSWORD` | Redis address (redis:6379 in Compose, localhost:6379 standalone), host port (16381), database (0), optional password |
-| `STARTUP_TIMEOUT`, `SHUTDOWN_TIMEOUT` | Gateway/Ledger startup and drain time (5s) |
-| `COMPOSE_SUBNET`, `PUBLIC_HOST` | Compose network and optional public DNS hostname |
+| `JWT_SECRET`, `JWT_TTL` | Общий ключ подписи JWT длиной от 32 байт и срок действия токена (`1h`) |
+| `HTTP_PORT`, `REQUEST_TIMEOUT` | Порт Gateway (`8080`) и время на обработку запроса (`2s`) |
+| `LEDGER_ADDR`, `GRPC_PORT` | Адрес Ledger в Compose (`ledger:50051`) и порт gRPC (`50051`) |
+| `AUTH_ADDR`, `AUTH_PORT` | Адрес Auth в Compose (`auth:50052`) и порт gRPC (`50052`) |
+| `DATABASE_URL` | Строка подключения к PostgreSQL для Ledger, Auth и Goose |
+| `DB_USER`, `DB_PASS`, `DB_NAME`, `POSTGRES_PORT` | Пользователь, пароль, имя базы и порт PostgreSQL на хосте (`15434`). Учётные данные должны совпадать с указанными в `DATABASE_URL` |
+| `REDIS_ADDR`, `REDIS_PORT`, `REDIS_DB`, `REDIS_PASSWORD` | Адрес Redis (`redis:6379` в Compose, `localhost:6379` при отдельном запуске), порт на хосте (`16381`), номер базы (`0`) и необязательный пароль |
+| `STARTUP_TIMEOUT`, `SHUTDOWN_TIMEOUT` | Время на запуск и завершение работы Gateway и Ledger (по `5s`) |
+| `COMPOSE_SUBNET`, `PUBLIC_HOST` | Подсеть Docker Compose и доменное имя для публикации по HTTPS |
 
-Ledger keeps domain models and validation in `internal/domain`, SQL in `internal/repository/pg`, business rules in `internal/service` and Redis calls in `internal/cache`. The gRPC adapters are generated from [Ledger](proto/ledger/v1/ledger.proto) and [Auth](proto/auth/v1/auth.proto).
+## Структура проекта и тесты
 
-With Go 1.27 or later, use `make build`, `make test` and `make cover`. Open the combined coverage report with `go tool cover -html=cover.out`. To regenerate the protobuf code, install protoc and its Go plugins (protoc-gen-go v1.36.12 and protoc-gen-go-grpc v1.6.2) and run `make proto`.
+В Ledger пакет `internal/domain` содержит модели и правила валидации. Пакет `internal/service` реализует бизнес-логику, `internal/repository/pg` выполняет SQL-запросы, а `internal/cache` работает с Redis. Контракты gRPC описаны в файлах [ledger.proto](proto/ledger/v1/ledger.proto) и [auth.proto](proto/auth/v1/auth.proto).
 
-To run the Ledger integration suite, use a **dedicated** migrated database ending in `_test` and a separate Redis database. The suite clears expense and budget tables. Set `TEST_DATABASE_URL`, `REDIS_ADDR` and `REDIS_DB`, then run:
+Для сборки и запуска тестов нужен Go версии 1.27 или выше.
+
+| Команда | Действие |
+| --- | --- |
+| `make build` | Собирает исполняемые файлы трёх сервисов в каталоге `bin/` |
+| `make test` | Запускает тесты во всех трёх модулях |
+| `make cover` | Формирует общий профиль покрытия `cover.out` |
+| `go tool cover -html=cover.out` | Открывает отчёт о покрытии в браузере |
+| `make proto` | Заново генерирует Go-код по контрактам gRPC. Нужны `protoc`, `protoc-gen-go` версии `v1.36.12` и `protoc-gen-go-grpc` версии `v1.6.2` |
+
+Для интеграционных тестов Ledger подготовьте **отдельную базу PostgreSQL** с именем, которое заканчивается на `_test`, и примените к ней миграции. Тесты очищают таблицы расходов и бюджетов. Выделите отдельную базу Redis, задайте `TEST_DATABASE_URL`, `REDIS_ADDR` и `REDIS_DB`, затем запустите тесты с детектором гонок.
 
 ```sh
 go -C ledger test -race -tags=integration ./...

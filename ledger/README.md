@@ -1,11 +1,9 @@
 # Ledger
 
-The gRPC entry point is in `cmd/ledger`. It opens PostgreSQL and Redis, creates
-the existing service and registers it on `GRPC_PORT` (default 50051). The gRPC
-adapter maps domain errors to status codes. The standard gRPC health check
-checks both connections. During shutdown Ledger drains active RPCs before
-closing the connections.
+Ledger хранит бюджеты и транзакции в PostgreSQL, проверяет лимиты, формирует отчёты и обрабатывает CSV. В Redis он кэширует отчёты на 30 секунд и списки бюджетов на 20 секунд.
 
-Run the migrations and start the services using the [project guide](../README.md).
-The [protobuf contract](../proto/ledger/v1/ledger.proto) describes the
-business operations. Run `go test ./...` here to test Ledger.
+Точка входа gRPC-сервера находится в `cmd/ledger`. При запуске Ledger подключается к PostgreSQL и Redis, создаёт сервис и регистрирует его на порту `GRPC_PORT` (по умолчанию `50051`).
+
+Методы сервиса описаны в [ledger.proto](../proto/ledger/v1/ledger.proto). Обработчики gRPC преобразуют ошибки бизнес-логики в коды статуса gRPC. При проверке готовности Ledger проверяет оба подключения. При остановке он ждёт завершения активных вызовов в пределах `SHUTDOWN_TIMEOUT`, затем закрывает соединения.
+
+Запустить тесты можно командой `go test ./...` из каталога `ledger`. Порядок применения миграций, запуска сервисов и подготовки базы для интеграционных тестов описан в [основном README](../README.md).

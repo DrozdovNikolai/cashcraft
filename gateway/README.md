@@ -1,9 +1,10 @@
 # Gateway
 
-Gateway accepts registration and login requests for Auth and checks a JWT on each business endpoint. It connects to Ledger at `LEDGER_ADDR`. The
-handlers convert HTTP DTOs to protobuf messages and forward the request context.
-The HTTP response keeps the original JSON field names. `/ping` checks Gateway;
-`/ready` checks Auth, Ledger and its dependencies over gRPC.
+Gateway принимает HTTP-запросы. Запросы на регистрацию и вход он передаёт в Auth. Для всех маршрутов `/api/*` Gateway проверяет JWT и вызывает Ledger по адресу `LEDGER_ADDR`.
 
-See the [project guide](../README.md) for startup, configuration and cURL
-examples. Run `go test ./...` here to test the handlers.
+Обработчики преобразуют входные данные в сообщения Protobuf и передают контекст HTTP-запроса в gRPC. В ответе клиент получает JSON с именами полей HTTP API. При экспорте транзакций Gateway возвращает CSV.
+
+- `GET /ping` проверяет, отвечает ли Gateway.
+- `GET /ready` проверяет по gRPC готовность Auth и Ledger. Ledger дополнительно проверяет подключение к PostgreSQL и Redis.
+
+Запустить тесты обработчиков можно командой `go test ./...` из каталога `gateway`. Инструкции по запуску, настройки и примеры запросов с curl есть в [основном README](../README.md).
