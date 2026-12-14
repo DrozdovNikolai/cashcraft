@@ -1,12 +1,15 @@
 PROTO := ledger/v1/ledger.proto
 GO ?= go
 
-.PHONY: build cover test proto migrate-up migrate-down compose-up compose-down logs
+.PHONY: demo build cover test proto migrate-up migrate-down compose-up compose-down logs
 
 build:
 	$(GO) -C auth build -o ../bin/auth .
 	$(GO) -C ledger build -o ../bin/ledger ./cmd/ledger
 	$(GO) -C gateway build -o ../bin/gateway .
+
+demo:
+	@python3 scripts/demo.py
 
 test:
 	$(GO) -C auth test ./...

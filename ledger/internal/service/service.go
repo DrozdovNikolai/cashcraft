@@ -82,6 +82,7 @@ func (s *ledgerService) SetBudget(ctx context.Context, budget domain.Budget) err
 	if err := s.cache.DeleteBudgets(ctx); err != nil {
 		log.Println("Could not invalidate budget cache:", err)
 	}
+	s.invalidateReports(ctx)
 	return nil
 }
 
@@ -129,7 +130,17 @@ func (s *ledgerService) AddTransaction(ctx context.Context, tx domain.Transactio
 			return domain.Transaction{}, domain.ErrBudgetExceeded
 		}
 	}
-	return s.transactions.AddTransaction(ctx, tx)
+	saved, err := s.transactions.AddTransaction(ctx, tx)
+	if err == nil {
+		s.invalidateReports(ctx)
+	}
+	return saved, err
+}
+
+func (s *ledgerService) invalidateReports(ctx context.Context) {
+	if err := s.cache.InvalidateReports(ctx); err != nil {
+		log.Println("Could not invalidate report cache:", err)
+	}
 }
 
 func (s *ledgerService) ListTransactions(ctx context.Context) ([]domain.Transaction, error) {
@@ -137,11 +148,12 @@ func (s *ledgerService) ListTransactions(ctx context.Context) ([]domain.Transact
 }
 
 func (s *ledgerService) GetReportSummary(ctx context.Context, from, to string) (*domain.Report, error) {
-	report, found, err := s.cache.GetReportSummary(ctx, from, to)
+	report, version, err := s.cache.GetReportSummary(ctx, from, to)
 	if err != nil {
 		return nil, err
 	}
-	if found {
+	if report != nil {
+		report.CacheHit = true
 		log.Println("Report cache hit:", from, to)
 		return report, nil
 	}
@@ -172,7 +184,7 @@ func (s *ledgerService) GetReportSummary(ctx context.Context, from, to string) (
 		}
 		report.BudgetPercent[b.Category] = math.Round(totals[b.Category]/(b.Limit*float64(periods))*10000) / 100
 	}
-	if err := s.cache.SetReportSummary(ctx, from, to, report); err != nil {
+	if err := s.cache.SetReportSummary(ctx, from, to, version, report); err != nil {
 		return nil, err
 	}
 	return report, nil

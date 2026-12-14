@@ -318,6 +318,11 @@ func (h *handlers) reportSummaryHandler(w http.ResponseWriter, r *http.Request) 
 		writeRPCError(w, r, err)
 		return
 	}
+	if report.CacheHit {
+		w.Header().Set("X-Cache", "HIT")
+	} else {
+		w.Header().Set("X-Cache", "MISS")
+	}
 	if report.Totals == nil {
 		report.Totals = map[string]float64{}
 	}

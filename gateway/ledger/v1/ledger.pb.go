@@ -391,6 +391,7 @@ type ReportSummaryResponse struct {
 	Totals        map[string]float64     `protobuf:"bytes,1,rep,name=totals,proto3" json:"totals,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"fixed64,2,opt,name=value"`
 	Total         float64                `protobuf:"fixed64,2,opt,name=total,proto3" json:"total,omitempty"`
 	BudgetPercent map[string]float64     `protobuf:"bytes,3,rep,name=budget_percent,json=budgetPercent,proto3" json:"budget_percent,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"fixed64,2,opt,name=value"`
+	CacheHit      bool                   `protobuf:"varint,4,opt,name=cache_hit,json=cacheHit,proto3" json:"cache_hit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -444,6 +445,13 @@ func (x *ReportSummaryResponse) GetBudgetPercent() map[string]float64 {
 		return x.BudgetPercent
 	}
 	return nil
+}
+
+func (x *ReportSummaryResponse) GetCacheHit() bool {
+	if x != nil {
+		return x.CacheHit
+	}
+	return false
 }
 
 type TransactionsCSV struct {
@@ -679,11 +687,12 @@ const file_ledger_v1_ledger_proto_rawDesc = "" +
 	"\abudgets\x18\x01 \x03(\v2\x11.ledger.v1.BudgetR\abudgets\":\n" +
 	"\x14ReportSummaryRequest\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\tR\x04from\x12\x0e\n" +
-	"\x02to\x18\x02 \x01(\tR\x02to\"\xcc\x02\n" +
+	"\x02to\x18\x02 \x01(\tR\x02to\"\xe9\x02\n" +
 	"\x15ReportSummaryResponse\x12D\n" +
 	"\x06totals\x18\x01 \x03(\v2,.ledger.v1.ReportSummaryResponse.TotalsEntryR\x06totals\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x01R\x05total\x12Z\n" +
-	"\x0ebudget_percent\x18\x03 \x03(\v23.ledger.v1.ReportSummaryResponse.BudgetPercentEntryR\rbudgetPercent\x1a9\n" +
+	"\x0ebudget_percent\x18\x03 \x03(\v23.ledger.v1.ReportSummaryResponse.BudgetPercentEntryR\rbudgetPercent\x12\x1b\n" +
+	"\tcache_hit\x18\x04 \x01(\bR\bcacheHit\x1a9\n" +
 	"\vTotalsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01\x1a@\n" +

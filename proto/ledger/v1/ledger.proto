@@ -32,6 +32,7 @@ message ReportSummaryResponse {
   map<string, double> totals = 1;
   double total = 2;
   map<string, double> budget_percent = 3;
+  bool cache_hit = 4;
 }
 
 message TransactionsCSV { bytes data = 1; }

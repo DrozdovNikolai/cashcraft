@@ -82,14 +82,16 @@ type TransactionRepository interface {
 }
 
 type Report struct {
+	CacheHit      bool               `json:"-"`
 	Totals        map[string]float64 `json:"totals"`
 	Total         float64            `json:"total"`
 	BudgetPercent map[string]float64 `json:"budget_percent"`
 }
 
 type Cache interface {
-	GetReportSummary(ctx context.Context, from, to string) (*Report, bool, error)
-	SetReportSummary(ctx context.Context, from, to string, report *Report) error
+	GetReportSummary(ctx context.Context, from, to string) (report *Report, version int64, err error)
+	SetReportSummary(ctx context.Context, from, to string, version int64, report *Report) error
+	InvalidateReports(ctx context.Context) error
 	GetBudgets(ctx context.Context) ([]Budget, bool, error)
 	SetBudgets(ctx context.Context, budgets []Budget) error
 	DeleteBudgets(ctx context.Context) error

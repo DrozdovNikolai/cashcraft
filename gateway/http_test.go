@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"gateway/internal/api"
+	pb "gateway/ledger/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"net/http"
@@ -360,6 +361,27 @@ func TestRPCErrorStatus(t *testing.T) {
 			var body map[string]string
 			if w.Code != tt.httpStatus || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] == "" {
 				t.Fatalf("unexpected response: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestReportCacheHeader(t *testing.T) {
+	for _, tc := range []struct {
+		hit  bool
+		want string
+	}{{false, "MISS"}, {true, "HIT"}} {
+		t.Run(tc.want, func(t *testing.T) {
+			h, svc := setup(t)
+			svc.report = &pb.ReportSummaryResponse{CacheHit: tc.hit}
+			req := httptest.NewRequest(http.MethodGet, "/api/reports/summary?from=2026-12-01&to=2026-12-31", nil)
+			rec := httptest.NewRecorder()
+			h.reportSummaryHandler(rec, req)
+			if rec.Code != http.StatusOK || rec.Header().Get("X-Cache") != tc.want {
+				t.Fatalf("got status %d and X-Cache %q", rec.Code, rec.Header().Get("X-Cache"))
+			}
+			if strings.TrimSpace(rec.Body.String()) != `{"totals":{},"total":0,"budget_percent":{}}` {
+				t.Fatalf("unexpected report JSON: %s", rec.Body.String())
 			}
 		})
 	}

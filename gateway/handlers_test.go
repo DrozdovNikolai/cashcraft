@@ -11,6 +11,7 @@ import (
 
 type stubService struct {
 	pb.LedgerServiceClient
+	report             *pb.ReportSummaryResponse
 	budget             *pb.Budget
 	transactions       []*pb.Transaction
 	setBudgetErr       error
@@ -51,4 +52,8 @@ func (s *stubService) ListTransactions(context.Context, *emptypb.Empty, ...grpc.
 }
 func (s *stubService) ImportTransactions(ctx context.Context, req *pb.ImportTransactionsRequest, _ ...grpc.CallOption) (*pb.ImportSummary, error) {
 	return s.importTransactions(ctx, req.Transactions, req.Workers)
+}
+
+func (s *stubService) GetReportSummary(context.Context, *pb.ReportSummaryRequest, ...grpc.CallOption) (*pb.ReportSummaryResponse, error) {
+	return s.report, nil
 }

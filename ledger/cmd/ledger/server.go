@@ -112,7 +112,10 @@ func (s *server) GetReportSummary(ctx context.Context, req *pb.ReportSummaryRequ
 	if err != nil {
 		return nil, rpcError(ctx, err)
 	}
-	return &pb.ReportSummaryResponse{Totals: report.Totals, Total: report.Total, BudgetPercent: report.BudgetPercent}, nil
+	return &pb.ReportSummaryResponse{
+		Totals: report.Totals, Total: report.Total,
+		BudgetPercent: report.BudgetPercent, CacheHit: report.CacheHit,
+	}, nil
 }
 
 func (s *server) ImportTransactions(ctx context.Context, req *pb.ImportTransactionsRequest) (*pb.ImportSummary, error) {

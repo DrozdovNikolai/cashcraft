@@ -177,3 +177,47 @@ func TestReportForEachUser(t *testing.T) {
 		}
 	}
 }
+
+func TestReportCacheAfterWrites(t *testing.T) {
+	svc, ctx := setup(t)
+	const from, to = "2026-12-01", "2026-12-31"
+	check := func(total, percent float64, hit bool) {
+		t.Helper()
+		report, err := svc.GetReportSummary(ctx, from, to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.CacheHit != hit || report.Total != total || report.BudgetPercent["food"] != percent {
+			t.Fatalf("want total=%v percent=%v hit=%v, got %+v", total, percent, hit, report)
+		}
+	}
+	check(0, 0, false)
+	check(0, 0, true)
+	tx := Transaction{Category: "food", Amount: 25, Date: from}
+	if _, err := svc.AddTransaction(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	check(25, 0, false)
+	if err := svc.SetBudget(ctx, Budget{Category: "food", Limit: 50}); err != nil {
+		t.Fatal(err)
+	}
+	check(25, 50, false)
+	check(25, 50, true)
+	if _, err := svc.AddTransaction(ctx, Transaction{Category: "food", Amount: 30, Date: to}); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("want budget rejection, got %v", err)
+	}
+	check(25, 50, true)
+	if _, err := svc.ImportTransactions(ctx, []Transaction{tx, tx}, 2); err != nil {
+		t.Fatal(err)
+	}
+	check(50, 100, false)
+	if err := svc.SetBudget(ctx, Budget{Category: "food", Limit: 100}); err != nil {
+		t.Fatal(err)
+	}
+	check(50, 50, false)
+	if _, err := svc.ImportCSV(ctx, []byte("amount,category,description,date\n10,food,tea,2026-12-02\n")); err != nil {
+		t.Fatal(err)
+	}
+	check(60, 60, false)
+	check(60, 60, true)
+}

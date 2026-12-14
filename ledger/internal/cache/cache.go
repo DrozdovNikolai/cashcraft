@@ -70,14 +70,27 @@ func (c *Cache) setJSON(ctx context.Context, key string, value any, ttl time.Dur
 	return c.client.Set(ctx, key, data, ttl).Err()
 }
 
-func (c *Cache) GetReportSummary(ctx context.Context, from, to string) (*domain.Report, bool, error) {
-	var report *domain.Report
-	found, err := c.getJSON(ctx, userKey(ctx, "report:summary:"+from+":"+to), &report)
-	return report, found, err
+func reportKey(ctx context.Context, from, to string, version int64) string {
+	return userKey(ctx, fmt.Sprintf("report:summary:%d:%s:%s", version, from, to))
 }
 
-func (c *Cache) SetReportSummary(ctx context.Context, from, to string, report *domain.Report) error {
-	return c.setJSON(ctx, userKey(ctx, "report:summary:"+from+":"+to), report, 30*time.Second)
+func (c *Cache) InvalidateReports(ctx context.Context) error {
+	return c.client.Incr(ctx, userKey(ctx, "report:version")).Err()
+}
+
+func (c *Cache) GetReportSummary(ctx context.Context, from, to string) (*domain.Report, int64, error) {
+	version, err := c.client.Get(ctx, userKey(ctx, "report:version")).Int64()
+	if err != nil && err != redis.Nil {
+		return nil, 0, err
+	}
+	var report *domain.Report
+	_, err = c.getJSON(ctx, reportKey(ctx, from, to, version), &report)
+	return report, version, err
+}
+
+func (c *Cache) SetReportSummary(ctx context.Context, from, to string, version int64, report *domain.Report) error {
+	// Use the version read before calculation, even if a write has since changed it.
+	return c.setJSON(ctx, reportKey(ctx, from, to, version), report, 30*time.Second)
 }
 
 func userKey(ctx context.Context, key string) string {
