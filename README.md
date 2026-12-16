@@ -180,10 +180,14 @@ curl -si "$report" -H "$auth"
 
 ### Счётчики кеша
 
-Внутренний адрес `/metrics` доступен внутри контейнера Ledger. У каждого экземпляра свои счётчики, которые обнуляются при перезапуске.
+Ledger слушает `0.0.0.0:9090` внутри контейнера. Docker публикует порт только на `127.0.0.1` хоста. Если в старом `.env` указано `METRICS_ADDR=127.0.0.1:9090`, замените его на `METRICS_ADDR=0.0.0.0:9090` и выполните `make compose-up`.
+
+Чтобы увидеть, как меняются счётчики, выполните на хосте следующие команды при работающем Redis.
 
 ```sh
-docker compose exec -T ledger wget -qO- http://127.0.0.1:9090/metrics
+curl -fsS http://127.0.0.1:9090/metrics
+make demo
+curl -fsS http://127.0.0.1:9090/metrics
 ```
 
 Метка `cache` разделяет отчёты (`report`) и списки бюджетов (`budgets`). Счётчики `redis_cache_hits_total`, `redis_cache_misses_total` и `redis_cache_writes_total` показывают попадания, отсутствующие ключи и успешные записи. Для ошибок чтения и записи есть отдельные счётчики `redis_cache_read_errors_total` и `redis_cache_write_errors_total`. При ошибке чтения HTTP-ответ с пересчитанным отчётом содержит `X-Cache: MISS`, а счётчик отсутствующих ключей не меняется.
@@ -237,7 +241,7 @@ curl "https://your-host.example/ready"
 | `DB_USER`, `DB_PASS`, `DB_NAME`, `POSTGRES_PORT` | Пользователь, пароль, имя базы и порт PostgreSQL на хосте (`15434`). Учётные данные должны совпадать с указанными в `DATABASE_URL` |
 | `REDIS_ADDR`, `REDIS_PORT`, `REDIS_DB`, `REDIS_PASSWORD` | Адрес Redis (`redis:6379` в Compose, `localhost:6379` при отдельном запуске), порт на хосте (`16381`), номер базы (`0`) и необязательный пароль |
 | `REDIS_TIMEOUT` | Лимит времени для подключения и каждой команды Redis, по умолчанию `100ms` |
-| `METRICS_ADDR` | Адрес HTTP-сервера метрик Ledger, по умолчанию `127.0.0.1:9090` внутри контейнера |
+| `METRICS_ADDR` | Адрес HTTP-сервера метрик Ledger. В Compose по умолчанию `0.0.0.0:9090`, при запуске без Docker и без этой переменной `127.0.0.1:9090` |
 | `STARTUP_TIMEOUT`, `SHUTDOWN_TIMEOUT` | Время на запуск и завершение работы Gateway и Ledger (по `5s`) |
 | `COMPOSE_SUBNET`, `PUBLIC_HOST` | Подсеть Docker Compose и доменное имя для публикации по HTTPS |
 
