@@ -92,3 +92,19 @@ func TestBudgetValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestBudgetCheckExpense(t *testing.T) {
+	budget := Budget{Limit: 0.30}
+	for _, tc := range []struct {
+		spent, amount float64
+		want          error
+	}{
+		{0, 0.29, nil},
+		{0.10, 0.20, nil},
+		{0.10, 0.21, ErrBudgetExceeded},
+	} {
+		if got := budget.CheckExpense(tc.spent, tc.amount); got != tc.want {
+			t.Errorf("spent %v + %v: got %v, want %v", tc.spent, tc.amount, got, tc.want)
+		}
+	}
+}

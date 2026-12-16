@@ -50,6 +50,8 @@ services:
       REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
       REDIS_DB: ${REDIS_DB:-0}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_TIMEOUT: ${REDIS_TIMEOUT:-100ms}
+      METRICS_ADDR: ${METRICS_ADDR:-127.0.0.1:9090}
       GRPC_PORT: ${GRPC_PORT:-50051}
       STARTUP_TIMEOUT: ${STARTUP_TIMEOUT:-5s}
       SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-5s}
@@ -57,8 +59,6 @@ services:
       migrate:
         condition: service_completed_successfully
       db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
   auth:
     build: ./auth
@@ -87,6 +87,7 @@ services:
         condition: service_started
       ledger:
         condition: service_started
+        restart: true
       db:
         condition: service_healthy
     healthcheck:

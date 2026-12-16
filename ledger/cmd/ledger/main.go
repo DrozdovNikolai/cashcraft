@@ -7,11 +7,13 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"ledger"
+	"ledger/internal/cache"
 	"ledger/internal/domain"
 	pb "ledger/ledger/v1"
 	"log"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -51,6 +53,8 @@ func run() error {
 		return err
 	}
 	defer closeFn()
+	metrics := startMetrics()
+	defer metrics.Close()
 	listener, err := net.Listen("tcp", ":"+port)
 	if err != nil {
 		return err
@@ -72,6 +76,25 @@ func run() error {
 		srv.GracefulStop()
 		return <-done
 	}
+}
+
+func startMetrics() *http.Server {
+	addr := os.Getenv("METRICS_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:9090"
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		cache.WriteMetrics(w)
+	})
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 3 * time.Second}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Println("Metrics unavailable:", err)
+		}
+	}()
+	return srv
 }
 
 func durationEnv(name string, fallback time.Duration) (time.Duration, error) {

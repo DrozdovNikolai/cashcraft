@@ -8,16 +8,6 @@ import (
 	"time"
 )
 
-type noBulkBudgets struct{ domain.BudgetRepository }
-
-func (noBulkBudgets) GetBudget(context.Context, string) (domain.Budget, bool, error) {
-	return domain.Budget{}, false, nil
-}
-
-type bulkCache struct{ domain.Cache }
-
-func (bulkCache) InvalidateReports(context.Context) error { return nil }
-
 type slowInserts struct {
 	domain.TransactionRepository
 	started chan string
@@ -34,7 +24,7 @@ func (r *slowInserts) AddTransaction(ctx context.Context, tx domain.Transaction)
 
 func TestBulkCancellationReturnsCompletedItems(t *testing.T) {
 	repo := &slowInserts{started: make(chan string, 2)}
-	svc := New(noBulkBudgets{}, repo, bulkCache{})
+	svc := New(nil, repo, nil)
 	txs := []domain.Transaction{
 		{Category: "saved", Amount: 10, Date: "2026-11-25"},
 		{},

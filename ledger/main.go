@@ -25,11 +25,8 @@ func New(ctx context.Context) (Service, func(context.Context) error, func(), err
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	redisCache, err := cache.Open(ctx)
-	if err != nil {
-		conn.Close()
-		return nil, nil, nil, err
-	}
+	log.Println("Ledger connected to PostgreSQL")
+	redisCache := cache.Open(ctx)
 
 	budgets := pg.NewBudgetRepository(conn)
 	transactions := pg.NewTransactionRepository(conn)
@@ -38,13 +35,5 @@ func New(ctx context.Context) (Service, func(context.Context) error, func(), err
 		redisCache.Close()
 		conn.Close()
 	}
-	log.Println("Ledger connected to PostgreSQL")
-	log.Println("Ledger connected to Redis")
-	ready := func(ctx context.Context) error {
-		if err := conn.PingContext(ctx); err != nil {
-			return err
-		}
-		return redisCache.Ping(ctx)
-	}
-	return svc, ready, closeFn, nil
+	return svc, conn.PingContext, closeFn, nil
 }

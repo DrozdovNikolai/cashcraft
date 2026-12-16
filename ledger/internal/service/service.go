@@ -34,75 +34,42 @@ func (e *ValidationError) Error() string {
 }
 
 type ledgerService struct {
-	budgets          domain.BudgetRepository
-	transactions     domain.TransactionRepository
-	cache            domain.Cache
-	budgetListMu     sync.Mutex // Keep a cache miss from refilling an old list after invalidation.
-	activeCategories sync.Map   // category -> channel closed when its writer finishes
+	budgets      domain.BudgetRepository
+	transactions domain.TransactionRepository
+	cache        domain.Cache
 }
 
 func New(budgets domain.BudgetRepository, transactions domain.TransactionRepository, cache domain.Cache) Service {
 	return &ledgerService{budgets: budgets, transactions: transactions, cache: cache}
 }
 
-// Hold the category across the budget check and insert, including single POSTs.
-func (s *ledgerService) lockCategory(ctx context.Context, category string) (func(), error) {
-	done := make(chan struct{})
-	for ctx.Err() == nil {
-		current, busy := s.activeCategories.LoadOrStore(category, done)
-		if !busy {
-			return func() {
-				s.activeCategories.Delete(category)
-				close(done)
-			}, nil
-		}
-		select {
-		case <-current.(chan struct{}):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return nil, ctx.Err()
-}
-
 func (s *ledgerService) SetBudget(ctx context.Context, budget domain.Budget) error {
 	if err := budget.Validate(); err != nil {
 		return &ValidationError{Message: err.Error()}
 	}
-	unlock, err := s.lockCategory(ctx, budget.Category)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := s.budgets.SetBudget(ctx, budget); err != nil {
-		return err
-	}
-	s.budgetListMu.Lock()
-	defer s.budgetListMu.Unlock()
-	if err := s.cache.DeleteBudgets(ctx); err != nil {
-		log.Println("Could not invalidate budget cache:", err)
-	}
-	s.invalidateReports(ctx)
-	return nil
+	return s.budgets.SetBudget(ctx, budget)
 }
 
 func (s *ledgerService) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
-	budgets, found, err := s.cache.GetBudgets(ctx)
+	version, err := s.budgets.BudgetVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	budgets, found, err := s.cache.GetBudgets(ctx, version)
 	if err != nil {
 		log.Println("Could not read budget cache:", err)
+		return s.budgets.ListBudgets(ctx)
 	}
 	if found {
 		log.Println("Budget cache hit")
 		return budgets, nil
 	}
 	log.Println("Budget cache miss")
-	s.budgetListMu.Lock()
-	defer s.budgetListMu.Unlock()
 	budgets, err = s.budgets.ListBudgets(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.cache.SetBudgets(ctx, budgets); err != nil {
+	if err := s.cache.SetBudgets(ctx, version, budgets); err != nil {
 		log.Println("Could not cache budgets:", err)
 	}
 	return budgets, nil
@@ -112,35 +79,7 @@ func (s *ledgerService) AddTransaction(ctx context.Context, tx domain.Transactio
 	if err := tx.Validate(); err != nil {
 		return domain.Transaction{}, &ValidationError{Message: err.Error()}
 	}
-	unlock, err := s.lockCategory(ctx, tx.Category)
-	if err != nil {
-		return domain.Transaction{}, err
-	}
-	defer unlock()
-	budget, exists, err := s.budgets.GetBudget(ctx, tx.Category)
-	if err != nil {
-		return domain.Transaction{}, err
-	}
-	if exists {
-		spent, err := s.transactions.SumByCategory(ctx, tx.Category, budget.Period, tx.Date)
-		if err != nil {
-			return domain.Transaction{}, err
-		}
-		if math.Round(spent*100)+math.Round(tx.Amount*100) > math.Round(budget.Limit*100) {
-			return domain.Transaction{}, domain.ErrBudgetExceeded
-		}
-	}
-	saved, err := s.transactions.AddTransaction(ctx, tx)
-	if err == nil {
-		s.invalidateReports(ctx)
-	}
-	return saved, err
-}
-
-func (s *ledgerService) invalidateReports(ctx context.Context) {
-	if err := s.cache.InvalidateReports(ctx); err != nil {
-		log.Println("Could not invalidate report cache:", err)
-	}
+	return s.transactions.AddTransaction(ctx, tx)
 }
 
 func (s *ledgerService) ListTransactions(ctx context.Context) ([]domain.Transaction, error) {
@@ -148,21 +87,31 @@ func (s *ledgerService) ListTransactions(ctx context.Context) ([]domain.Transact
 }
 
 func (s *ledgerService) GetReportSummary(ctx context.Context, from, to string) (*domain.Report, error) {
-	report, version, err := s.cache.GetReportSummary(ctx, from, to)
+	version, err := s.transactions.ReportVersion(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if report != nil {
+	report, cacheErr := s.cache.GetReportSummary(ctx, from, to, version)
+	if cacheErr != nil {
+		log.Println("Could not read report cache:", cacheErr)
+	} else if report != nil {
 		report.CacheHit = true
 		log.Println("Report cache hit:", from, to)
 		return report, nil
+	} else {
+		log.Println("Report cache miss:", from, to)
 	}
-	log.Println("Report cache miss:", from, to)
 	totals, err := s.calculateReport(ctx, from, to)
 	if err != nil {
 		return nil, err
 	}
-	budgets, err := s.ListBudgets(ctx)
+	var budgets []domain.Budget
+	if cacheErr != nil {
+		// Avoid waiting on Redis again after a failed report lookup.
+		budgets, err = s.budgets.ListBudgets(ctx)
+	} else {
+		budgets, err = s.ListBudgets(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -184,8 +133,11 @@ func (s *ledgerService) GetReportSummary(ctx context.Context, from, to string) (
 		}
 		report.BudgetPercent[b.Category] = math.Round(totals[b.Category]/(b.Limit*float64(periods))*10000) / 100
 	}
-	if err := s.cache.SetReportSummary(ctx, from, to, version, report); err != nil {
-		return nil, err
+	if cacheErr == nil {
+		// A concurrent write advances the version, so this key cannot replace newer data.
+		if err := s.cache.SetReportSummary(ctx, from, to, version, report); err != nil {
+			log.Println("Could not cache report:", err)
+		}
 	}
 	return report, nil
 }

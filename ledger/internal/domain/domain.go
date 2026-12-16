@@ -56,6 +56,13 @@ func (b Budget) Validate() error {
 	return nil
 }
 
+func (b Budget) CheckExpense(spent, amount float64) error {
+	if math.Round(spent*100)+math.Round(amount*100) > math.Round(b.Limit*100) {
+		return ErrBudgetExceeded
+	}
+	return nil
+}
+
 func validMoney(value float64) bool {
 	return value > 0 && value < 1e12 && value == math.Round(value*100)/100
 }
@@ -69,14 +76,14 @@ func CheckValid(v Validatable) error {
 
 type BudgetRepository interface {
 	SetBudget(ctx context.Context, b Budget) error
-	GetBudget(ctx context.Context, category string) (Budget, bool, error)
+	BudgetVersion(ctx context.Context) (int64, error)
 	ListBudgets(ctx context.Context) ([]Budget, error)
 }
 
 type TransactionRepository interface {
 	AddTransaction(ctx context.Context, tx Transaction) (Transaction, error)
 	ListTransactions(ctx context.Context) ([]Transaction, error)
-	SumByCategory(ctx context.Context, category, period, date string) (float64, error)
+	ReportVersion(ctx context.Context) (int64, error)
 	ListReportCategories(ctx context.Context, from, to string) ([]string, error)
 	SumForPeriod(ctx context.Context, category, from, to string) (float64, error)
 }
@@ -89,10 +96,8 @@ type Report struct {
 }
 
 type Cache interface {
-	GetReportSummary(ctx context.Context, from, to string) (report *Report, version int64, err error)
+	GetReportSummary(ctx context.Context, from, to string, version int64) (*Report, error)
 	SetReportSummary(ctx context.Context, from, to string, version int64, report *Report) error
-	InvalidateReports(ctx context.Context) error
-	GetBudgets(ctx context.Context) ([]Budget, bool, error)
-	SetBudgets(ctx context.Context, budgets []Budget) error
-	DeleteBudgets(ctx context.Context) error
+	GetBudgets(ctx context.Context, version int64) ([]Budget, bool, error)
+	SetBudgets(ctx context.Context, version int64, budgets []Budget) error
 }

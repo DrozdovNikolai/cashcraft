@@ -33,6 +33,7 @@ migrate-up migrate-down:
 	docker compose run --build --rm migrate $(patsubst migrate-%,%,$@)
 
 compose-up:
+	docker compose up -d redis || echo "Redis unavailable. Starting with PostgreSQL only."
 	docker compose up -d --build --wait gateway
 
 compose-down:

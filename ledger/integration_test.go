@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func setup(t *testing.T) (Service, context.Context) {
@@ -47,25 +48,27 @@ func setup(t *testing.T) (Service, context.Context) {
 
 func TestBudgetListCache(t *testing.T) {
 	svc, ctx := setup(t)
-	c, err := cache.Open(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := cache.Open(ctx)
 	t.Cleanup(func() { c.Close() })
 
-	for _, limit := range []float64{100, 150} {
+	for i, limit := range []float64{100, 150} {
+		version := int64(i + 1)
 		budget := Budget{Category: "food", Limit: limit}
 		if err := svc.SetBudget(ctx, budget); err != nil {
 			t.Fatal(err)
 		}
-		if _, found, err := c.GetBudgets(ctx); err != nil || found {
+		if _, found, err := c.GetBudgets(ctx, version); err != nil || found {
 			t.Fatalf("expected a cache miss after SetBudget: found=%v err=%v", found, err)
+		}
+		// A slow request for the previous version may still fill its own key.
+		if err := c.SetBudgets(ctx, version-1, []Budget{{Category: "food", Limit: 1}}); err != nil {
+			t.Fatal(err)
 		}
 		list, err := svc.ListBudgets(ctx)
 		if err != nil || len(list) != 1 || list[0] != budget {
 			t.Fatalf("unexpected budget list: %v, %v", list, err)
 		}
-		cached, found, err := c.GetBudgets(ctx)
+		cached, found, err := c.GetBudgets(ctx, version)
 		if err != nil || !found || len(cached) != 1 || cached[0] != budget {
 			t.Fatalf("unexpected cached budgets: %v, found=%v err=%v", cached, found, err)
 		}
@@ -220,4 +223,62 @@ func TestReportCacheAfterWrites(t *testing.T) {
 	}
 	check(60, 60, false)
 	check(60, 60, true)
+}
+
+func TestBudgetAcrossTwoLedgers(t *testing.T) {
+	first, ctx := setup(t)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	second, _, closeSecond, err := New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSecond()
+
+	if err := first.SetBudget(ctx, Budget{Category: "food", Limit: 100, Period: "monthly"}); err != nil {
+		t.Fatal(err)
+	}
+	tx := Transaction{Category: "food", Amount: 80, Date: "2026-12-01"}
+	if _, err := first.AddTransaction(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	tx.Amount = 15
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, svc := range []Service{first, second} {
+		go func() {
+			<-start
+			_, err := svc.AddTransaction(ctx, tx)
+			results <- err
+		}()
+	}
+	close(start)
+	accepted := 0
+	for range 2 {
+		err := <-results
+		if err == nil {
+			accepted++
+		} else if !errors.Is(err, ErrBudgetExceeded) {
+			t.Fatal(err)
+		}
+	}
+	report, err := second.GetReportSummary(ctx, "2026-12-01", "2026-12-31")
+	if err != nil || accepted != 1 || report.Total != 95 {
+		t.Fatalf("want one successful insert and total 95, got %d, %+v, %v", accepted, report, err)
+	}
+
+	// A late write for a previous version cannot replace the current report.
+	c := cache.Open(ctx)
+	defer c.Close()
+	if err := c.SetReportSummary(ctx, "2026-12-01", "2026-12-31", 2, &domain.Report{Total: 80}); err != nil {
+		t.Fatal(err)
+	}
+	report, err = first.GetReportSummary(ctx, "2026-12-01", "2026-12-31")
+	if err != nil || !report.CacheHit || report.Total != 95 {
+		t.Fatalf("unexpected report after late cache write: %+v, %v", report, err)
+	}
+	tx.Date = "2027-01-01"
+	if _, err := second.AddTransaction(ctx, tx); err != nil {
+		t.Fatalf("expected a fresh monthly budget: %v", err)
+	}
 }
